@@ -206,37 +206,24 @@ async function restoreAlarms() {
     if (!BREAK_TYPES[breakType]) continue;
 
     if (!breakData.enabled) continue;
-    
-    if (breakData.status === 'waiting') {
-      // Still waiting for user action - notification should still be there
-      // Re-show notification in case it was lost
-      await handleBreakTrigger(breakType);
-    } else if (breakData.status === 'snoozed' && breakData.snoozeUntil && breakData.snoozeUntil > Date.now()) {
-      // Still in snooze period - resume countdown
-      const remainingMinutes = Math.ceil((breakData.snoozeUntil - Date.now()) / (60 * 1000));
-      chrome.alarms.create(`snooze-${breakType}`, {
-        delayInMinutes: remainingMinutes
-      });
-    } else if (breakData.status === 'snoozed' && breakData.snoozeUntil && breakData.snoozeUntil <= Date.now()) {
-      // Snooze expired while browser was closed - show notification
-      await handleBreakTrigger(breakType);
-    } else if (breakData.status === 'active') {
-      // Check if we missed any triggers
-      const lastTrigger = breakData.lastTriggered || Date.now();
-      const elapsed = Date.now() - lastTrigger;
-      const intervalMs = breakData.interval * 60 * 1000;
-      
-      if (elapsed >= intervalMs) {
-        // Missed trigger - go to waiting state
-        await handleBreakTrigger(breakType);
-      } else {
-        // Set alarm for remaining time
-        const remainingMinutes = Math.ceil((intervalMs - elapsed) / (60 * 1000));
-        chrome.alarms.create(`break-${breakType}`, {
-          delayInMinutes: remainingMinutes
-        });
-      }
-    }
+
+    // Paused breaks stay frozen - resume later from popup with stored remaining time
+    if (breakData.status === 'paused') continue;
+
+    // Fresh session: restart every enabled break from a full interval.
+    // Time spent with the browser closed doesn't count as screen time,
+    // so don't fire missed-trigger or stale notifications on startup.
+    breakData.status = 'active';
+    breakData.snoozeUntil = null;
+    breakData.waitingSince = null;
+    breakData.lastTriggered = Date.now();
+    await chrome.storage.local.set({ breaks: data.breaks });
+
+    chrome.alarms.clear(`break-${breakType}`);
+    chrome.alarms.clear(`snooze-${breakType}`);
+    chrome.alarms.create(`break-${breakType}`, {
+      delayInMinutes: breakData.interval
+    });
   }
 }
 
