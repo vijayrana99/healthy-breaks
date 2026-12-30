@@ -330,4 +330,56 @@ test.describe('Healthy Breaks - Behavioral Tests', () => {
     expect(env.store.breaks.water.status).toBe('paused'); // stays paused
     expect(env.alarms.has('break-water')).toBe(false);
   });
+
+  test('1-minute interval catch-up fires notification once and survives badge errors', async () => {
+    const env = createChromeMock();
+    // Simulate a badge API failure to ensure notifications are never blocked by it
+    global.chrome.action.setBadgeTextColor = async () => {
+      throw new Error('Badge text color unsupported');
+    };
+
+    for (const fn of env.listeners.onInstalled) await fn();
+    await env.bg.toggleBreak('eye', true);
+    await env.bg.updateInterval('eye', 1);
+
+    const alarm = env.alarms.get('break-eye');
+    expect(alarm.when).toBe(env.store.breaks.eye.lastTriggered + 60 * 1000);
+
+    // Simulate 1 minute passing and popup polling before Chrome fires the alarm
+    const oneMinuteLater = new Date(env.store.breaks.eye.lastTriggered + 60 * 1000);
+    await env.bg.checkOverdueBreaks(oneMinuteLater);
+    expect(env.store.breaks.eye.status).toBe('waiting');
+    expect(env.notifications.size).toBe(1);
+
+    // Subsequent trigger (e.g. delayed Chrome alarm) must not create a duplicate notification
+    await env.bg.handleBreakTrigger('eye', oneMinuteLater);
+    expect(env.notifications.size).toBe(1);
+  });
+
+  test('disabling Work Hours resets timers that were deferred to tomorrow during Quiet Hours', async () => {
+    const env = createChromeMock();
+    for (const fn of env.listeners.onInstalled) await fn();
+    await env.bg.toggleBreak('mental', true);
+    await env.bg.updateInterval('mental', 1);
+
+    // Enable Work Hours outside current time (17:50 is outside 09:00-17:00)
+    const evening = new Date(2026, 5, 10, 17, 50, 0);
+    await env.bg.updateSettings({
+      workSchedule: { enabled: true, start: '09:00', end: '17:00' }
+    }, evening);
+
+    // Timer expires during Quiet Hours -> deferred to tomorrow 09:00 + 1m
+    await env.bg.handleBreakTrigger('mental', evening);
+    expect(env.store.breaks.mental.lastTriggered).toBeGreaterThan(evening.getTime());
+
+    // Disable Work Hours -> deferred timer must reset to 1 minute from now, not ~900+ minutes
+    const oneMinLater = new Date(2026, 5, 10, 17, 51, 0);
+    await env.bg.updateSettings({
+      workSchedule: { enabled: false, start: '09:00', end: '17:00' }
+    }, oneMinLater);
+
+    expect(env.store.breaks.mental.lastTriggered).toBe(oneMinLater.getTime());
+    const alarm = env.alarms.get('break-mental');
+    expect(alarm.when).toBe(oneMinLater.getTime() + 60 * 1000);
+  });
 });
