@@ -2,7 +2,7 @@
 
 All notable changes to the Healthy Breaks Chrome Extension will be documented in this file.
 
-## [Unreleased]
+## [2.0.0]
 
 ### Added
 - **One-click Done button**: Due (`waiting`) break cards now display a compact `Done` button right in the card header.

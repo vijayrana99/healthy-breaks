@@ -198,62 +198,126 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   }
 });
 
-async function handleBreakTrigger(breakType, now = new Date()) {
-  const data = await chrome.storage.local.get('breaks');
-  const breakData = data.breaks?.[breakType];
-  
-  if (!breakData || !breakData.enabled) return;
+// Track in-flight triggers to prevent duplicate notifications when alarm & catch-up overlap
+const triggerInProgress = new Set();
 
-  // Respect Quiet Hours / Work Schedule: silently reschedule for next work window
-  const settings = await getSettings();
-  if (!isWithinWorkSchedule(settings.workSchedule, now)) {
-    const nextStart = getNextWorkWindowStart(settings.workSchedule, now);
-    const nextFireAt = nextStart + (breakData.interval * 60 * 1000);
-    breakData.status = 'active';
-    breakData.snoozeUntil = null;
-    breakData.waitingSince = null;
-    breakData.pausedRemainingMs = null;
-    breakData.pausedAt = null;
-    breakData.lastTriggered = nextStart;
-    await chrome.storage.local.set({ breaks: data.breaks });
-
-    await chrome.alarms.clear(`break-${breakType}`);
-    await chrome.alarms.clear(`snooze-${breakType}`);
-    chrome.alarms.create(`break-${breakType}`, { when: nextFireAt });
-    await updateBadge(data.breaks);
-    return;
-  }
-  
-  // Set waiting state - timer will NOT auto-restart
-  breakData.status = 'waiting';
-  breakData.waitingSince = now.getTime();
-  breakData.snoozeUntil = null;
-  breakData.pausedRemainingMs = null;
-  breakData.pausedAt = null;
-  await chrome.storage.local.set({ breaks: data.breaks });
-  await updateBadge(data.breaks);
-  
-  // Show notification with error handling
-  try {
-    const notificationId = `notification-${breakType}-${now.getTime()}`;
-    chrome.notifications.create(notificationId, {
+function createBreakNotification(breakType, notificationId) {
+  return new Promise((resolve) => {
+    const baseOptions = {
       type: 'basic',
       iconUrl: chrome.runtime.getURL('src/icons/icon128.png'),
       title: `${BREAK_TYPES[breakType].name}`,
       message: BREAK_TYPES[breakType].description,
-      requireInteraction: true,
-      priority: 2,
-      buttons: [
-        { title: 'Done' },
-        { title: 'Snooze 5m' }
-      ]
-    }, (createdId) => {
-      if (chrome.runtime.lastError) {
-        console.error(`Notification error for ${breakType}:`, chrome.runtime.lastError.message);
-      }
+      priority: 2
+    };
+
+    try {
+      chrome.notifications.create(notificationId, {
+        ...baseOptions,
+        requireInteraction: true,
+        buttons: [
+          { title: 'Done' },
+          { title: 'Snooze 5m' }
+        ]
+      }, (createdId) => {
+        if (chrome.runtime.lastError) {
+          console.error(`Notification error for ${breakType}:`, chrome.runtime.lastError.message);
+          // Fallback without buttons/requireInteraction if platform rejects them
+          chrome.notifications.create(`${notificationId}-fallback`, baseOptions, () => {
+            resolve(false);
+          });
+          return;
+        }
+        resolve(Boolean(createdId));
+      });
+    } catch (error) {
+      console.error(`Failed to create notification for ${breakType}:`, error);
+      resolve(false);
+    }
+  });
+}
+
+function getNotificationPermissionLevel() {
+  if (!chrome.notifications?.getPermissionLevel) {
+    return Promise.resolve('granted');
+  }
+  return new Promise((resolve) => {
+    chrome.notifications.getPermissionLevel((level) => {
+      resolve(level || 'granted');
     });
-  } catch (error) {
-    console.error(`Failed to create notification for ${breakType}:`, error);
+  });
+}
+
+async function handleBreakTrigger(breakType, now = new Date()) {
+  if (triggerInProgress.has(breakType)) return;
+  triggerInProgress.add(breakType);
+
+  try {
+    const data = await chrome.storage.local.get('breaks');
+    const breakData = data.breaks?.[breakType];
+    
+    if (!breakData || !breakData.enabled || breakData.status === 'paused' || breakData.status === 'waiting') {
+      return;
+    }
+
+    // Respect Quiet Hours / Work Schedule: silently reschedule for next work window
+    const settings = await getSettings();
+    if (!isWithinWorkSchedule(settings.workSchedule, now)) {
+      const nextStart = getNextWorkWindowStart(settings.workSchedule, now);
+      const nextFireAt = nextStart + (breakData.interval * 60 * 1000);
+      breakData.status = 'active';
+      breakData.snoozeUntil = null;
+      breakData.waitingSince = null;
+      breakData.pausedRemainingMs = null;
+      breakData.pausedAt = null;
+      breakData.lastTriggered = nextStart;
+      await chrome.storage.local.set({ breaks: data.breaks });
+
+      await chrome.alarms.clear(`break-${breakType}`);
+      await chrome.alarms.clear(`snooze-${breakType}`);
+      await chrome.alarms.create(`break-${breakType}`, { when: nextFireAt });
+      await updateBadge(data.breaks);
+      return;
+    }
+    
+    // Set waiting state - timer will NOT auto-restart
+    breakData.status = 'waiting';
+    breakData.waitingSince = now.getTime();
+    breakData.snoozeUntil = null;
+    breakData.pausedRemainingMs = null;
+    breakData.pausedAt = null;
+    await chrome.storage.local.set({ breaks: data.breaks });
+
+    await chrome.alarms.clear(`break-${breakType}`);
+    await chrome.alarms.clear(`snooze-${breakType}`);
+
+    // Show notification before badge update so badge errors can never block alerts
+    const notificationId = `notification-${breakType}-${now.getTime()}`;
+    await createBreakNotification(breakType, notificationId);
+    await updateBadge(data.breaks);
+  } finally {
+    triggerInProgress.delete(breakType);
+  }
+}
+
+async function checkOverdueBreaks(now = new Date()) {
+  const data = await chrome.storage.local.get('breaks');
+  if (!data.breaks) return;
+
+  const nowMs = now.getTime();
+  for (const [breakType, breakData] of Object.entries(data.breaks)) {
+    if (!BREAK_TYPES[breakType] || !breakData || !breakData.enabled) continue;
+
+    if (breakData.status === 'active' && breakData.lastTriggered) {
+      const dueAt = breakData.lastTriggered + (breakData.interval * 60 * 1000);
+      if (nowMs >= dueAt) {
+        await handleBreakTrigger(breakType, now);
+      }
+    } else if (breakData.status === 'snoozed' && breakData.snoozeUntil) {
+      if (nowMs >= breakData.snoozeUntil) {
+        await handleBreakTrigger(breakType, now);
+      }
+    }
   }
 }
 
@@ -324,38 +388,42 @@ async function snoozeBreak(breakType, minutes) {
   // Clear existing alarm and create snooze alarm
   await chrome.alarms.clear(`break-${breakType}`);
   await chrome.alarms.clear(`snooze-${breakType}`);
-  chrome.alarms.create(`snooze-${breakType}`, {
-    delayInMinutes: minutes
+  await chrome.alarms.create(`snooze-${breakType}`, {
+    when: data.breaks[breakType].snoozeUntil
   });
   await updateBadge(data.breaks);
 }
 
 async function updateBadge(breaksData = null) {
   if (!chrome.action?.setBadgeText) return;
-  const breaks = breaksData || (await chrome.storage.local.get('breaks')).breaks;
-  if (!breaks) {
-    await chrome.action.setBadgeText({ text: '' });
-    return;
-  }
-
-  const enabledBreaks = Object.values(breaks).filter(b => b && b.enabled);
-  const dueCount = enabledBreaks.filter(b => b.status === 'waiting').length;
-  const activeCount = enabledBreaks.filter(b => b.status === 'active' || b.status === 'snoozed').length;
-
-  if (dueCount > 0) {
-    await chrome.action.setBadgeText({ text: '!' });
-    await chrome.action.setBadgeBackgroundColor({ color: '#ef4444' });
-    if (chrome.action.setBadgeTextColor) {
-      await chrome.action.setBadgeTextColor({ color: '#ffffff' });
+  try {
+    const breaks = breaksData || (await chrome.storage.local.get('breaks')).breaks;
+    if (!breaks) {
+      await chrome.action.setBadgeText({ text: '' });
+      return;
     }
-  } else if (activeCount > 0) {
-    await chrome.action.setBadgeText({ text: String(activeCount) });
-    await chrome.action.setBadgeBackgroundColor({ color: '#22C55E' });
-    if (chrome.action.setBadgeTextColor) {
-      await chrome.action.setBadgeTextColor({ color: '#ffffff' });
+
+    const enabledBreaks = Object.values(breaks).filter(b => b && b.enabled);
+    const dueCount = enabledBreaks.filter(b => b.status === 'waiting').length;
+    const activeCount = enabledBreaks.filter(b => b.status === 'active' || b.status === 'snoozed').length;
+
+    if (dueCount > 0) {
+      await chrome.action.setBadgeText({ text: '!' });
+      await chrome.action.setBadgeBackgroundColor({ color: '#ef4444' });
+      if (chrome.action.setBadgeTextColor) {
+        await chrome.action.setBadgeTextColor({ color: '#ffffff' });
+      }
+    } else if (activeCount > 0) {
+      await chrome.action.setBadgeText({ text: String(activeCount) });
+      await chrome.action.setBadgeBackgroundColor({ color: '#22C55E' });
+      if (chrome.action.setBadgeTextColor) {
+        await chrome.action.setBadgeTextColor({ color: '#ffffff' });
+      }
+    } else {
+      await chrome.action.setBadgeText({ text: '' });
     }
-  } else {
-    await chrome.action.setBadgeText({ text: '' });
+  } catch (error) {
+    console.error('Failed to update badge:', error);
   }
 }
 
@@ -436,8 +504,8 @@ async function restoreAlarms() {
 
     await chrome.alarms.clear(`break-${breakType}`);
     await chrome.alarms.clear(`snooze-${breakType}`);
-    chrome.alarms.create(`break-${breakType}`, {
-      delayInMinutes: breakData.interval
+    await chrome.alarms.create(`break-${breakType}`, {
+      when: breakData.lastTriggered + (breakData.interval * 60 * 1000)
     });
   }
 
@@ -509,15 +577,18 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         }
         case 'getState':
         case 'getBreaks': {
+          await checkOverdueBreaks();
           const data = await chrome.storage.local.get('breaks');
           const settings = await getSettings();
           const dailyStats = await getDailyStats();
+          const notificationPermission = await getNotificationPermissionLevel();
           sendResponse({
             success: true,
             breaks: data.breaks,
             settings,
             dailyStats,
-            withinWorkSchedule: isWithinWorkSchedule(settings.workSchedule)
+            withinWorkSchedule: isWithinWorkSchedule(settings.workSchedule),
+            notificationPermission
           });
           break;
         }
@@ -547,8 +618,8 @@ async function toggleBreak(breakType, enabled) {
     await chrome.storage.local.set({ breaks: data.breaks });
     await chrome.alarms.clear(`break-${breakType}`);
     await chrome.alarms.clear(`snooze-${breakType}`);
-    chrome.alarms.create(`break-${breakType}`, {
-      delayInMinutes: data.breaks[breakType].interval
+    await chrome.alarms.create(`break-${breakType}`, {
+      when: data.breaks[breakType].lastTriggered + (data.breaks[breakType].interval * 60 * 1000)
     });
   } else {
     await chrome.storage.local.set({ breaks: data.breaks });
@@ -585,8 +656,8 @@ async function updateInterval(breakType, interval) {
   if (breakData.enabled && breakData.status === 'active') {
     await chrome.alarms.clear(`break-${breakType}`);
     await chrome.alarms.clear(`snooze-${breakType}`);
-    chrome.alarms.create(`break-${breakType}`, {
-      delayInMinutes: interval
+    await chrome.alarms.create(`break-${breakType}`, {
+      when: breakData.lastTriggered + (interval * 60 * 1000)
     });
   }
   await updateBadge(data.breaks);
@@ -606,8 +677,8 @@ async function resetTimer(breakType) {
   
   await chrome.alarms.clear(`break-${breakType}`);
   await chrome.alarms.clear(`snooze-${breakType}`);
-  chrome.alarms.create(`break-${breakType}`, {
-    delayInMinutes: data.breaks[breakType].interval
+  await chrome.alarms.create(`break-${breakType}`, {
+    when: data.breaks[breakType].lastTriggered + (data.breaks[breakType].interval * 60 * 1000)
   });
   await updateBadge(data.breaks);
 }
@@ -703,7 +774,7 @@ async function resumeBreak(breakType) {
 
     // Create snooze alarm at exact remaining time
     await chrome.alarms.clear(`snooze-${breakType}`);
-    chrome.alarms.create(`snooze-${breakType}`, {
+    await chrome.alarms.create(`snooze-${breakType}`, {
       when: targetTime
     });
   } else {
@@ -718,7 +789,7 @@ async function resumeBreak(breakType) {
     await chrome.storage.local.set({ breaks: data.breaks });
 
     await chrome.alarms.clear(`break-${breakType}`);
-    chrome.alarms.create(`break-${breakType}`, {
+    await chrome.alarms.create(`break-${breakType}`, {
       when: targetTime
     });
   }
@@ -747,7 +818,7 @@ async function completeBreak(breakType, now = new Date()) {
   return dailyStats;
 }
 
-async function updateSettings(partialSettings = {}) {
+async function updateSettings(partialSettings = {}, now = new Date()) {
   const current = await getSettings();
   const next = {
     ...current,
@@ -785,6 +856,42 @@ async function updateSettings(partialSettings = {}) {
   }
 
   await chrome.storage.local.set({ settings: next });
+
+  // If leaving Quiet Hours (disabled or current time is now inside work hours),
+  // reset any active break whose timer was deferred into a future work window.
+  if (partialSettings.workSchedule && isWithinWorkSchedule(next.workSchedule, now)) {
+    const storedBreaks = await chrome.storage.local.get('breaks');
+    if (storedBreaks.breaks) {
+      const nowMs = now.getTime();
+      const rescheduled = [];
+
+      for (const [breakType, breakData] of Object.entries(storedBreaks.breaks)) {
+        if (
+          breakData &&
+          breakData.enabled &&
+          breakData.status === 'active' &&
+          typeof breakData.lastTriggered === 'number' &&
+          breakData.lastTriggered > nowMs
+        ) {
+          breakData.lastTriggered = nowMs;
+          breakData.snoozeUntil = null;
+          breakData.waitingSince = null;
+          rescheduled.push([breakType, breakData.interval]);
+        }
+      }
+
+      if (rescheduled.length > 0) {
+        await chrome.storage.local.set({ breaks: storedBreaks.breaks });
+        for (const [breakType, interval] of rescheduled) {
+          await chrome.alarms.clear(`break-${breakType}`);
+          await chrome.alarms.clear(`snooze-${breakType}`);
+          await chrome.alarms.create(`break-${breakType}`, {
+            when: nowMs + (interval * 60 * 1000)
+          });
+        }
+      }
+    }
+  }
 
   // If auto-pause on idle was turned off while breaks were auto-paused, resume them
   if (!next.autoPauseIdle) {
@@ -832,8 +939,8 @@ async function setMasterInterval(interval) {
     if (data.breaks[breakType].enabled && data.breaks[breakType].status === 'active') {
       await chrome.alarms.clear(`break-${breakType}`);
       await chrome.alarms.clear(`snooze-${breakType}`);
-      chrome.alarms.create(`break-${breakType}`, {
-        delayInMinutes: interval
+      await chrome.alarms.create(`break-${breakType}`, {
+        when: now + (interval * 60 * 1000)
       });
     }
   }
@@ -853,6 +960,7 @@ if (typeof module !== 'undefined' && module.exports) {
     incrementDailyStats,
     handleBreakTrigger,
     handleSnoozeEnd,
+    checkOverdueBreaks,
     handleIdleStateChange,
     snoozeBreak,
     updateBadge,

@@ -155,12 +155,19 @@ function updatePreferencesUI(settings, withinWorkSchedule) {
   if (idleToggle) idleToggle.checked = Boolean(settings.autoPauseIdle);
 }
 
+function updateNotificationWarning(permission) {
+  const banner = document.getElementById('notif-warning');
+  if (!banner) return;
+  banner.classList.toggle('hidden', permission !== 'denied');
+}
+
 async function renderBreaksList() {
   const state = await getState();
   const breaksData = state.breaks;
   applyTheme(currentSettings.theme);
   updateDailyStatsUI(state.dailyStats);
   updatePreferencesUI(currentSettings, isWithinWorkScheduleNow);
+  updateNotificationWarning(state.notificationPermission);
 
   const container = document.getElementById('breaks-list');
   container.innerHTML = '';
@@ -546,6 +553,9 @@ async function updateCountdowns(preloadedState = null) {
   }
   if (state.settings) {
     updatePreferencesUI(state.settings, state.withinWorkSchedule);
+  }
+  if (state.notificationPermission) {
+    updateNotificationWarning(state.notificationPermission);
   }
   updateActiveSummary(breaksData);
   const countdowns = document.querySelectorAll('.countdown');
