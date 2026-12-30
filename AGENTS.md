@@ -87,7 +87,8 @@
 | `src/popup.js` | UI logic | Event handling, countdown updates, command dispatch |
 | `src/tailwind.min.css` | Bundled styles | Tailwind CSS (regenerate if UI changes) |
 | `src/fonts/Inter-*.ttf` | Local font files | Inter font (4 weights for offline use) |
-| `tests/healthy-breaks.spec.js` | E2E tests | Validation tests (6 tests) |
+| `tests/healthy-breaks.spec.js` | Validation tests | Static file/config validation (10 tests) |
+| `tests/behavioral.spec.js` | Behavioral tests | Runtime logic tests with mocked Chrome APIs (10 tests) |
 
 ---
 
@@ -111,7 +112,21 @@
     mental: { /* same */ },
     breathing: { /* same */ }
   },
-}
+  settings: {
+    theme: 'light' | 'dark',
+    autoPauseIdle: boolean,
+    idleDetectionSeconds: number,
+    workSchedule: {
+      enabled: boolean,
+      start: 'HH:MM',
+      end: 'HH:MM'
+    }
+  },
+  dailyStats: {
+    date: 'YYYY-MM-DD',
+    count: number
+  },
+  idlePausedBreaks: string[]
 }
 ```
 
@@ -150,10 +165,10 @@ npm run test:debug         # Debug mode
 ### 4. Test Browser Restart Recovery
 
 1. Enable a break with short interval
-2. Let timer run (but don't click notification)
+2. Let timer run (or pause a second break)
 3. Close Chrome completely
 4. Reopen Chrome
-5. **Verify:** Extension should restore alarm and re-show notification
+5. **Verify:** Enabled non-paused breaks restart with a fresh full interval (no stale notifications), while manually paused breaks remain paused.
 
 ---
 
@@ -466,7 +481,7 @@ const ICONS = {
 
 2. Check extension permissions in `manifest.json`:
    ```json
-   "permissions": ["alarms", "storage", "notifications"]
+   "permissions": ["alarms", "storage", "notifications", "idle"]
    ```
 
 3. Check console for errors:
@@ -514,15 +529,17 @@ If scrollbar appears:
 
 Before committing changes, verify:
 
-- [ ] All 10 Playwright tests pass (`npm test`)
+- [ ] All 20 Playwright tests pass (`npm test`)
 - [ ] Can enable/disable breaks
 - [ ] Timer counts down correctly
-- [ ] Notification appears when timer reaches 0
-- [ ] "Due!" status shows in popup while waiting
-- [ ] Done button resets timer
+- [ ] Notification appears when timer reaches 0 (within Work Hours)
+- [ ] "Due!" status and one-click "Done" button show in popup while waiting
+- [ ] Done button increments today's counter and resets timer
 - [ ] Snooze button delays 5 minutes
 - [ ] Closing notification resets timer
-- [ ] Browser restart restores alarms
+- [ ] Idle / screen lock auto-pauses and auto-resumes active breaks
+- [ ] Browser restart resets enabled non-paused timers cleanly
+- [ ] Light and Dark themes toggle cleanly
 - [ ] No CSP errors in console
 - [ ] Works offline (no external requests)
 - [ ] Scrollbar is hidden but scrolling works

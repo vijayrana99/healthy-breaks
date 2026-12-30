@@ -17,7 +17,6 @@ cp src/popup.html dist/src/
 cp src/popup.js dist/src/
 cp src/background.js dist/src/
 cp src/tailwind.min.css dist/src/
-cp src/input.css dist/src/ 2>/dev/null || true
 
 # Calculate sizes
 echo ""

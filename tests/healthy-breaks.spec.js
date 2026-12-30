@@ -8,10 +8,13 @@ test.describe('Healthy Breaks Extension - Validation', () => {
     const manifestContent = fs.readFileSync(manifestPath, 'utf8');
     const manifest = JSON.parse(manifestContent);
     
+    const packagePath = path.join(__dirname, '..', 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+
     // Validate manifest version
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.name).toBe('Healthy Breaks');
-    expect(manifest.version).toBe('1.0.0');
+    expect(manifest.version).toBe(pkg.version);
     
     // Validate permissions
     expect(manifest.permissions).toContain('alarms');
