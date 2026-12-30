@@ -13,7 +13,8 @@ All notable changes to the Healthy Breaks Chrome Extension will be documented in
 - **Auto-pause when away / screen locked**: Uses Chrome's `idle` permission to auto-pause active breaks on screen lock or 5 minutes of inactivity and auto-resume upon return.
 - **Toolbar badge indicator**: Shows `!` (red) when a break is due, active count (green) when running, and clears when off/paused.
 - **Keyboard & accessibility improvements**: Enter-to-save interval input, inline validation with `Saved ✓` feedback, ARIA labels, and keyboard card toggling.
-- **Behavioral test suite**: Added 10 runtime behavioral tests in `tests/behavioral.spec.js` alongside the 10 validation tests.
+- **Behavioral test suite**: Added 12 runtime behavioral tests in `tests/behavioral.spec.js` alongside the 10 validation tests (22 total).
+- **Notification permission banner**: Displays a warning in the popup if Chrome/OS notification permissions are blocked.
 
 ### Fixed
 - Merged concurrent `chrome.runtime.onInstalled` listeners to avoid storage race conditions.
@@ -24,6 +25,8 @@ All notable changes to the Healthy Breaks Chrome Extension will be documented in
 - Rejected empty/decimal/malformed interval inputs and fixed `setMasterInterval` storage overwrite.
 - Fixed 1-second `"Ready"` flicker on popup open and preserved smooth CSS expand/collapse transitions.
 - Removed unnecessary `web_accessible_resources` from `manifest.json` to prevent extension fingerprinting.
+- Scheduled alarms using exact `when` timestamps, awaited `chrome.alarms.create`, added overdue break catch-up (`checkOverdueBreaks`), isolated badge updates from notification creation, and added a basic notification fallback.
+- Reset timers deferred into a future work window when disabling or re-entering Work Hours (fixes multi-hour countdown display after exiting Quiet Hours).
 - Removed unused `daisyui` dependency, dead `formatTime()` helper, and excluded `src/input.css` from production `dist/` builds.
 
 ## [1.0.1] - 2025-02-19
