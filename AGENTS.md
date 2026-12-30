@@ -4,16 +4,19 @@
 
 ## Quick Overview
 
-**Healthy Breaks** is a privacy-first Chrome Extension that reminds users to take health breaks (Eye, Water, Walk, Posture). Built with Manifest V3, it uses the browser's alarm system to trigger notifications even when the popup is closed.
+**Healthy Breaks** is a privacy-first Chrome Extension that reminds users to take 7 types of health breaks (Eye, Water, Walk, Posture, Hand & Wrist, Mental Reset, Deep Breathing). Built with Manifest V3, it uses the browser's alarm system to trigger notifications even when the popup is closed.
 
 **Key Features:**
-- iOS-style modern UI with smooth animations
+- Compact iOS-style UI with Light & Dark themes and smooth animations
 - Completely offline (all assets bundled locally)
 - Local Inter font (4 weights: 400, 500, 600, 700)
-- Lucide SVG icons (no emojis)
-- Hidden scrollbar with functional scrolling
-- Master Controls for global break actions
-- Production build system (~800KB package)
+- Inline Lucide SVG icons (`24px`)
+- One-click `Done` button on due cards + local-only daily break counter
+- Quick interval preset chips (`15m`, `20m`, `30m`, `60m`) + Enter-to-save
+- Work Hours (Quiet Hours) schedule & `chrome.idle` auto-pause when away
+- Toolbar badge indicator (`!` when due, active count when running)
+- Master Controls for global break actions & preferences
+- Production build system (~825KB zip)
 
 ---
 
@@ -81,14 +84,14 @@
 
 | File | Purpose | Key Functions |
 |------|---------|---------------|
-| `manifest.json` | Extension config | Permissions, entry points, web_accessible_resources |
-| `src/background.js` | Service worker | Alarm management, notifications, state persistence |
-| `src/popup.html` | UI structure | HTML layout, Tailwind classes, inline styles |
-| `src/popup.js` | UI logic | Event handling, countdown updates, command dispatch |
+| `manifest.json` | Extension config | MV3 permissions (`alarms`, `storage`, `notifications`, `idle`), entry points |
+| `src/background.js` | Service worker | Alarm management, notifications, badges, idle auto-pause, work schedule, state persistence |
+| `src/popup.html` | UI structure | HTML layout, Tailwind classes, Light/Dark CSS overrides |
+| `src/popup.js` | UI logic | Event handling, countdown updates, presets, theme & preferences, command dispatch |
 | `src/tailwind.min.css` | Bundled styles | Tailwind CSS (regenerate if UI changes) |
 | `src/fonts/Inter-*.ttf` | Local font files | Inter font (4 weights for offline use) |
 | `tests/healthy-breaks.spec.js` | Validation tests | Static file/config validation (10 tests) |
-| `tests/behavioral.spec.js` | Behavioral tests | Runtime logic tests with mocked Chrome APIs (10 tests) |
+| `tests/behavioral.spec.js` | Behavioral tests | Runtime logic tests with mocked Chrome APIs (12 tests) |
 
 ---
 
@@ -272,13 +275,18 @@ chrome.notifications.onButtonClicked.addListener(async (notificationId, buttonIn
   const breakType = match[1];
   
   if (buttonIndex === 0) {
-    // Done button
+    // Done button - clears notification, increments dailyStats, resets timer
     chrome.notifications.clear(notificationId);
-    await resetTimer(breakType);
+    await completeBreak(breakType);
   } else if (buttonIndex === 1) {
     // Snooze button
-    chrome.notifications.clear(notificationId);
-    await snoozeBreak(breakType, 5);
+    snoozeInProgress.add(breakType);
+    try {
+      chrome.notifications.clear(notificationId);
+      await snoozeBreak(breakType, 5);
+    } finally {
+      snoozeInProgress.delete(breakType);
+    }
   }
 });
 ```
@@ -328,43 +336,29 @@ chrome.notifications.onButtonClicked.addListener(async (notificationId, buttonIn
 </div>
 ```
 
-### Master Override Section
+### Master Controls & Preferences Section
 
 ```html
 <div class="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
   <!-- Header -->
-  <div class="p-4 border-b border-gray-100">
-    <div class="flex items-center justify-between">
-      <div>
-        <h2 class="text-sm font-bold text-gray-900">Master Override</h2>
-        <p class="text-sm text-gray-500 font-medium mt-0.5">Set all intervals</p>
-      </div>
-      <div class="p-2 bg-gray-50 rounded-lg">
-        <!-- Settings gear icon -->
-      </div>
-    </div>
-  </div>
-
-  <!-- Interval Input -->
-  <div class="px-4" style="padding-top: 0px; padding-bottom: 0px;">
-    <div class="flex items-center gap-3">
-      <input 
-        type="number" 
-        id="master-interval" 
-        placeholder="Minutes"
-        style="padding-left: 10px;"
-      >
-      <button id="apply-master">Apply</button>
-    </div>
+  <div class="px-3.5 pt-3 pb-2">
+    <h2 class="text-sm font-bold text-gray-900">Master Controls</h2>
+    <p class="text-xs text-gray-500 font-medium mt-0.5">Control all breaks</p>
   </div>
 
   <!-- Action Buttons -->
-  <div class="p-4">
-    <div class="grid grid-cols-3 gap-3">
+  <div class="px-3.5 pt-1.5 pb-3">
+    <div class="grid grid-cols-3 gap-2">
       <button id="reset-all">Reset</button>
       <button id="snooze-all">Snooze</button>
-      <button id="pause-all">Pause</button>
+      <button id="pause-all">Pause / Resume</button>
     </div>
+  </div>
+
+  <!-- Preferences -->
+  <div class="px-3.5 py-2.5 border-t border-gray-100 space-y-2.5">
+    <!-- Work Hours toggle (#work-schedule-toggle) + From/To time inputs (#work-start, #work-end) -->
+    <!-- Auto-pause when away toggle (#auto-pause-idle-toggle) -->
   </div>
 </div>
 ```
@@ -373,15 +367,12 @@ chrome.notifications.onButtonClicked.addListener(async (notificationId, buttonIn
 
 **Font:** Inter (weights: 400, 500, 600, 700)
 - Self-hosted in `src/fonts/` directory
-- Loaded via @font-face declarations in popup.html
+- Loaded via `@font-face` declarations in `src/popup.html`
 
 **Colors:**
-- Background: `#f2f2f7` (iOS system gray)
-- Card background: `#FFFFFF` (white)
+- Light Background: `#f2f2f7` | Dark Background: `#000000`
+- Light Card: `#FFFFFF` | Dark Card: `#1c1c1e`
 - Brand green: `#22C55E`
-- Text primary: `text-gray-900`
-- Text secondary: `text-gray-500`
-- Border: `border-gray-100` / `border-gray-200`
 - Break type colors:
   - Eye: `#92400e` (amber-800)
   - Water: `#3b82f6` (blue-500)
@@ -391,47 +382,10 @@ chrome.notifications.onButtonClicked.addListener(async (notificationId, buttonIn
   - Mental Reset: `#06b6d4` (cyan-500)
   - Deep Breathing: `#10b981` (emerald-500)
 
-**Card Styling:**
-- White background with subtle shadow
-- Rounded corners (`rounded-2xl`)
-- 16px padding (varies by section)
-- 1px light gray border
-
 ### Custom iOS Toggle Switch
 
-```css
-.ios-toggle {
-  appearance: none;
-  width: 56px;
-  height: 32px;
-  background-color: #d1d5db;
-  border-radius: 32px;
-  position: relative;
-  cursor: pointer;
-  transition: background-color 0.35s cubic-bezier(0.4, 0.0, 0.2, 1);
-}
-.ios-toggle::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 28px;
-  height: 28px;
-  background-color: white;
-  border-radius: 50%;
-  box-shadow: 0 2px 4px rgba(0,0,0,0.2);
-  transition: transform 0.35s cubic-bezier(0.4, 0.0, 0.2, 1), box-shadow 0.35s ease;
-}
-.ios-toggle:checked {
-  background-color: #22C55E;
-}
-.ios-toggle:checked::after {
-  transform: translateX(24px);
-}
-.ios-toggle:active::after {
-  transform: scale(0.95);
-}
-```
+- Standard card toggle: `.ios-toggle` (`48px × 28px`, `24px` knob, `translateX(20px)`)
+- Compact preference toggle: `.ios-toggle.ios-toggle-sm` (`38px × 22px`, `18px` knob, `translateX(16px)`)
 
 ### Hidden Scrollbar
 
@@ -475,15 +429,11 @@ const ICONS = {
 
 ### Notification Not Showing
 
-1. Check Chrome notification permissions:
-   - Chrome Settings → Privacy → Notifications
-   - Ensure "Healthy Breaks" is allowed
-
+1. **On macOS (Chrome / Brave)**: Notifications with `requireInteraction: true` and action buttons are routed through the browser's helper app. In **System Settings → Notifications**, enable **Allow Notifications** (style: **Alerts**) for **both** the main browser (`Google Chrome` / `Brave Browser`) **and** its helper (`Google Chrome Helper (Alerts)` / `Brave Browser Helper (Alerts)`), and ensure Focus / Do Not Disturb is off.
 2. Check extension permissions in `manifest.json`:
    ```json
    "permissions": ["alarms", "storage", "notifications", "idle"]
    ```
-
 3. Check console for errors:
    - Extension page → Service Worker → Console
    - Look for "Notification error" messages
@@ -511,10 +461,9 @@ This means the alarm hasn't been created. Check:
 ### Font Not Loading
 
 If Inter font doesn't load:
-1. Check file paths in @font-face declarations
+1. Check file paths in `@font-face` declarations in `src/popup.html`
 2. Verify fonts are in `src/fonts/` directory
-3. Check `web_accessible_resources` in manifest.json
-4. Try hard-refreshing the extension
+3. Try reloading the extension in `chrome://extensions/`
 
 ### Scrollbar Still Visible
 
@@ -529,7 +478,7 @@ If scrollbar appears:
 
 Before committing changes, verify:
 
-- [ ] All 20 Playwright tests pass (`npm test`)
+- [ ] All 22 Playwright tests pass (`npm test`)
 - [ ] Can enable/disable breaks
 - [ ] Timer counts down correctly
 - [ ] Notification appears when timer reaches 0 (within Work Hours)
@@ -567,10 +516,10 @@ Before committing changes, verify:
 
 ```
 healthy-breaks/
-├── manifest.json              # MV3 manifest with web_accessible_resources
+├── manifest.json              # MV3 manifest
 ├── src/
-│   ├── background.js          # Service worker (alarms, notifications)
-│   ├── popup.html            # UI structure with inline styles
+│   ├── background.js          # Service worker (alarms, notifications, idle, schedule)
+│   ├── popup.html            # UI structure with inline Light/Dark styles
 │   ├── popup.js              # UI logic and event handling
 │   ├── input.css             # Tailwind source
 │   ├── tailwind.min.css      # Bundled CSS (regenerate on change)
@@ -584,7 +533,8 @@ healthy-breaks/
 │       ├── icon48.png
 │       └── icon128.png
 ├── tests/
-│   └── healthy-breaks.spec.js # E2E tests (10 tests)
+│   ├── healthy-breaks.spec.js # Validation tests (10 tests)
+│   └── behavioral.spec.js     # Behavioral tests (12 tests)
 ├── build.sh                  # Production build script
 ├── .gitignore                # Excludes dev files
 ├── dist/                     # Production build output

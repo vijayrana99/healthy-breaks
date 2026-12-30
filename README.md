@@ -11,15 +11,22 @@ A privacy-first Chrome extension for health reminders with a modern iOS-style de
 - **Hand & Wrist Break**: Prevent RSI with regular hand exercises
 - **Mental Reset**: Take mindful breaks for mental clarity
 - **Deep Breathing**: Practice breathing exercises for relaxation
+- **Light & Dark Theme**: Manual Light/Dark theme switch in the header (defaults to Light)
+- **One-Click Done & Daily Counter**: Complete due breaks right from the card header and track breaks taken today (resets at midnight)
+- **Quick Interval Presets**: One-click `15m`, `20m`, `30m`, and `60m` chips alongside custom intervals (`1–180` min)
+- **Work Hours (Quiet Hours)**: Optional daily active window (daytime or overnight) to silence reminders outside work hours
+- **Auto-Pause When Away**: Automatically pauses active timers on screen lock or 5 minutes of inactivity and resumes upon return
+- **Toolbar Badge Indicator**: Shows active break count (green) or `!` (red) when a break is due
 
 ## Design Highlights
 
-- **iOS-Style UI**: Modern, clean interface with smooth animations
+- **Compact iOS-Style UI**: Clean, modern Light & Dark interface with smooth animations
 - **Smooth Toggle Switches**: Custom CSS toggles with spring animation
 - **Hidden Scrollbar**: Clean look while maintaining scroll functionality
 - **Local Inter Font**: Professional typography, no external dependencies
-- **Lucide Icons**: Beautiful SVG icons for all break types
-- **Master Controls**: Control all breaks at once (Reset All, Snooze All, and Pause All)
+- **Lucide Icons**: Crisp inline SVG icons for all break types
+- **Master Controls & Preferences**: Reset All, Snooze All, Pause/Resume All, Work Hours, and Auto-Pause controls in one card
+- **Keyboard Accessible**: Full keyboard navigation and Enter-to-save interval input
 
 ## Installation
 
@@ -33,19 +40,20 @@ A privacy-first Chrome extension for health reminders with a modern iOS-style de
 
 ### Chrome Web Store
 
-Coming soon!
+Search for **Healthy Breaks** on the Chrome Web Store to install directly.
 
 ## Usage
 
 1. Click the extension icon in the Chrome toolbar
-2. Enable the breaks you want by toggling the iOS-style switches
+2. Enable the breaks you want by toggling the iOS-style switches (or switch Light/Dark theme via the header button)
 3. Click on a break card to expand and configure:
-   - Set custom interval (in minutes)
-   - Reset, snooze, or pause individual breaks
-4. Use Master Controls at the bottom for global actions:
-   - Reset All: Restart all enabled breaks
-   - Snooze All: Pause all breaks for 5 minutes
-   - Pause All: Pause or resume all breaks
+   - Click a quick preset (`15m`, `20m`, `30m`, `60m`) or enter a custom interval (1–180 minutes) and press Enter / Update
+   - Reset, snooze, or pause/resume individual breaks
+4. When a break is due, click **Done** right on the card header (or on the desktop notification) to log it in today's counter and reset the timer
+5. Use **Master Controls** at the bottom for global actions & preferences:
+   - **Reset / Snooze / Pause (Resume)**: Control all enabled breaks at once
+   - **Work Hours**: Set an active schedule so reminders stay silent outside work hours
+   - **Auto-pause when away**: Automatically pause on screen lock or 5 minutes idle and resume when you return
 
 ## Privacy
 
@@ -96,7 +104,8 @@ npm run test:debug    # Debug mode
 │       ├── icon48.png
 │       └── icon128.png
 ├── tests/
-│   └── healthy-breaks.spec.js # E2E validation tests (10 tests)
+│   ├── healthy-breaks.spec.js # Static validation tests (10 tests)
+│   └── behavioral.spec.js     # Runtime behavioral tests (12 tests)
 ├── docs/
 │   └── plans/
 │       └── 2025-02-07-healthy-breaks-implementation.md
@@ -131,7 +140,7 @@ Create a minimal production package (excludes dev dependencies):
 cd dist && zip -r ../healthy-breaks.zip .
 ```
 
-**Size:** Production package is ~800KB (vs 43MB with dev dependencies)
+**Size:** Production zip is ~825KB (vs ~43MB with dev dependencies)
 
 **Includes:**
 - `manifest.json`
@@ -144,14 +153,14 @@ cd dist && zip -r ../healthy-breaks.zip .
 - **Tailwind CSS**: Utility-first CSS framework (bundled locally)
 - **Inter Font**: Professional typography (self-hosted, 4 weights)
 - **Lucide Icons**: Beautiful SVG icons (inlined)
-- **Chrome APIs**: alarms, storage, notifications
-- **Playwright**: End-to-end testing framework
+- **Chrome APIs**: alarms, storage, notifications, idle
+- **Playwright**: Validation & behavioral test suite (22 tests)
 
 ### Design System
 
 **Colours:**
-- Background: `#f2f2f7` (iOS system gray)
-- Card Background: `#FFFFFF` (white)
+- Light Background: `#f2f2f7` / Dark Background: `#000000`
+- Light Card Background: `#FFFFFF` / Dark Card Background: `#1c1c1e`
 - Brand Green: `#22C55E`
 - Eye Break: `#92400e` (amber-800)
 - Water Break: `#3b82f6` (blue-500)
@@ -163,9 +172,9 @@ cd dist && zip -r ../healthy-breaks.zip .
 
 **Typography:**
 - Font: Inter (400, 500, 600, 700)
-- Break Card Title: 14px (text-sm)
-- Header Title: 18px (text-lg)
-- Body Text: 14-16px
+- Header Title: 16px (`text-base`)
+- Break Card Title: 14px (`text-sm`)
+- Secondary / Countdown Text: 12px (`text-xs`)
 
 **Animations:**
 - Toggle Switch: 0.35s cubic-bezier spring animation
