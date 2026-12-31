@@ -13,6 +13,7 @@ function createChromeMock() {
     onAlarm: [],
     onMessage: [],
     onButtonClicked: [],
+    onClicked: [],
     onClosed: [],
     onIdleStateChanged: []
   };
@@ -58,6 +59,7 @@ function createChromeMock() {
     },
     notifications: {
       onButtonClicked: { addListener: (fn) => listeners.onButtonClicked.push(fn) },
+      onClicked: { addListener: (fn) => listeners.onClicked.push(fn) },
       onClosed: { addListener: (fn) => listeners.onClosed.push(fn) },
       create: (id, options, cb) => {
         notifications.set(id, options);
@@ -381,5 +383,30 @@ test.describe('Healthy Breaks - Behavioral Tests', () => {
     expect(env.store.breaks.mental.lastTriggered).toBe(oneMinLater.getTime());
     const alarm = env.alarms.get('break-mental');
     expect(alarm.when).toBe(oneMinLater.getTime() + 60 * 1000);
+  });
+
+  test('clicking notification banner counts as Done while closing it resets without counting', async () => {
+    const env = createChromeMock();
+    for (const fn of env.listeners.onInstalled) await fn();
+    await env.bg.toggleBreak('eye', true);
+    await env.bg.handleBreakTrigger('eye');
+
+    // Click the notification banner body -> marks Done and increments counter
+    const notifId1 = Array.from(env.notifications.keys())[0];
+    for (const fn of env.listeners.onClicked) {
+      await fn(notifId1);
+    }
+    expect(env.store.breaks.eye.status).toBe('active');
+    expect(env.store.dailyStats.count).toBe(1);
+    expect(env.notifications.size).toBe(0);
+
+    // Trigger again and close via X (onClosed) -> resets timer WITHOUT incrementing counter
+    await env.bg.handleBreakTrigger('eye');
+    const notifId2 = Array.from(env.notifications.keys())[0];
+    for (const fn of env.listeners.onClosed) {
+      await fn(notifId2, true);
+    }
+    expect(env.store.breaks.eye.status).toBe('active');
+    expect(env.store.dailyStats.count).toBe(1);
   });
 });

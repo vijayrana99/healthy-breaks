@@ -105,7 +105,7 @@ npm run test:debug    # Debug mode
 │       └── icon128.png
 ├── tests/
 │   ├── healthy-breaks.spec.js # Static validation tests (10 tests)
-│   └── behavioral.spec.js     # Runtime behavioral tests (12 tests)
+│   └── behavioral.spec.js     # Runtime behavioral tests (13 tests)
 ├── docs/
 │   └── plans/
 │       └── 2025-02-07-healthy-breaks-implementation.md
@@ -154,7 +154,7 @@ cd dist && zip -r ../healthy-breaks.zip .
 - **Inter Font**: Professional typography (self-hosted, 4 weights)
 - **Lucide Icons**: Beautiful SVG icons (inlined)
 - **Chrome APIs**: alarms, storage, notifications, idle
-- **Playwright**: Validation & behavioral test suite (22 tests)
+- **Playwright**: Validation & behavioral test suite (23 tests)
 
 ### Design System
 

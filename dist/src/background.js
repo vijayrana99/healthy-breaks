@@ -326,8 +326,9 @@ async function handleSnoozeEnd(breakType) {
   await handleBreakTrigger(breakType);
 }
 
-// Track which breaks are being snoozed to prevent race condition with onClosed
+// Track in-flight notification actions to prevent race conditions with onClosed
 const snoozeInProgress = new Set();
+const notificationActionInProgress = new Set();
 
 // Handle notification button clicks
 chrome.notifications.onButtonClicked.addListener(async (notificationId, buttonIndex) => {
@@ -339,8 +340,14 @@ chrome.notifications.onButtonClicked.addListener(async (notificationId, buttonIn
 
   if (buttonIndex === 0) {
     // Done - dismiss notification, record completion, and reset timer
-    chrome.notifications.clear(notificationId);
-    await completeBreak(breakType);
+    if (notificationActionInProgress.has(breakType)) return;
+    notificationActionInProgress.add(breakType);
+    try {
+      chrome.notifications.clear(notificationId);
+      await completeBreak(breakType);
+    } finally {
+      notificationActionInProgress.delete(breakType);
+    }
   } else if (buttonIndex === 1) {
     // Snooze 5m - snooze this specific break
     snoozeInProgress.add(breakType);
@@ -353,6 +360,24 @@ chrome.notifications.onButtonClicked.addListener(async (notificationId, buttonIn
   }
 });
 
+// Handle clicking the notification banner body (treat as Done)
+if (chrome.notifications?.onClicked) {
+  chrome.notifications.onClicked.addListener(async (notificationId) => {
+    const match = notificationId.match(/notification-(\w+)-\d+/);
+    if (!match) return;
+
+    const breakType = match[1];
+    if (notificationActionInProgress.has(breakType)) return;
+    notificationActionInProgress.add(breakType);
+    try {
+      chrome.notifications.clear(notificationId);
+      await completeBreak(breakType);
+    } finally {
+      notificationActionInProgress.delete(breakType);
+    }
+  });
+}
+
 // Handle notification close (user dismissed it without clicking buttons)
 chrome.notifications.onClosed.addListener(async (notificationId, byUser) => {
   // Extract break type from notification ID (format: notification-{breakType}-{timestamp})
@@ -361,14 +386,14 @@ chrome.notifications.onClosed.addListener(async (notificationId, byUser) => {
 
   const breakType = match[1];
 
-  // Don't reset if snooze is in progress (prevents race condition)
-  if (snoozeInProgress.has(breakType)) {
+  // Don't reset if snooze or completion is already in progress (prevents race condition)
+  if (snoozeInProgress.has(breakType) || notificationActionInProgress.has(breakType)) {
     return;
   }
 
   const data = await chrome.storage.local.get('breaks');
 
-  // If closed by user and still in waiting state, reset the timer
+  // If closed by user and still in waiting state, reset the timer (without counting as completed)
   if (byUser && data.breaks?.[breakType]?.status === 'waiting') {
     await resetTimer(breakType);
   }
