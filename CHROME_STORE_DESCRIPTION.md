@@ -103,7 +103,7 @@ Your future self will thank you.
 
 TECHNICAL DETAILS
 
-Version: 2.0.0
+Version: 2.0.1
 Size: ~825KB
 Languages: English
 Developer: Independent developer focused on privacy-respecting tools
