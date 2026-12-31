@@ -2,6 +2,12 @@
 
 All notable changes to the Healthy Breaks Chrome Extension will be documented in this file.
 
+## [2.0.1]
+
+### Added
+- **Click notification banner to complete**: Clicking a desktop break notification banner directly now marks the break Done, increments today's break counter, and resets the timer (while dismissing via Close / `×` still resets without counting).
+- Added behavioral test coverage for notification banner click vs. close (23 tests total).
+
 ## [2.0.0]
 
 ### Added
