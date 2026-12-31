@@ -5,7 +5,7 @@ All notable changes to the Healthy Breaks Chrome Extension will be documented in
 ## [2.0.0]
 
 ### Added
-- **One-click Done button**: Due (`waiting`) break cards now display a compact `Done` button right in the card header.
+- **One-click Done button & notification click**: Due (`waiting`) break cards display a compact `Done` button in the card header, and clicking a desktop notification banner directly also marks the break Done.
 - **Light & Dark theme toggle**: Manual Light/Dark theme switch in the header (defaults to Light), persisted locally.
 - **Quick interval presets**: One-click `15m`, `20m`, `30m`, and `60m` chips placed next to the interval input inside each card.
 - **Today's break counter**: Local-only footer counter tracking breaks completed today (resets automatically at midnight).
@@ -13,7 +13,7 @@ All notable changes to the Healthy Breaks Chrome Extension will be documented in
 - **Auto-pause when away / screen locked**: Uses Chrome's `idle` permission to auto-pause active breaks on screen lock or 5 minutes of inactivity and auto-resume upon return.
 - **Toolbar badge indicator**: Shows `!` (red) when a break is due, active count (green) when running, and clears when off/paused.
 - **Keyboard & accessibility improvements**: Enter-to-save interval input, inline validation with `Saved ✓` feedback, ARIA labels, and keyboard card toggling.
-- **Behavioral test suite**: Added 12 runtime behavioral tests in `tests/behavioral.spec.js` alongside the 10 validation tests (22 total).
+- **Behavioral test suite**: Added 13 runtime behavioral tests in `tests/behavioral.spec.js` alongside the 10 validation tests (23 total).
 - **Notification permission banner**: Displays a warning in the popup if Chrome/OS notification permissions are blocked.
 
 ### Fixed

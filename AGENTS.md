@@ -91,7 +91,7 @@
 | `src/tailwind.min.css` | Bundled styles | Tailwind CSS (regenerate if UI changes) |
 | `src/fonts/Inter-*.ttf` | Local font files | Inter font (4 weights for offline use) |
 | `tests/healthy-breaks.spec.js` | Validation tests | Static file/config validation (10 tests) |
-| `tests/behavioral.spec.js` | Behavioral tests | Runtime logic tests with mocked Chrome APIs (12 tests) |
+| `tests/behavioral.spec.js` | Behavioral tests | Runtime logic tests with mocked Chrome APIs (13 tests) |
 
 ---
 
@@ -478,7 +478,7 @@ If scrollbar appears:
 
 Before committing changes, verify:
 
-- [ ] All 22 Playwright tests pass (`npm test`)
+- [ ] All 23 Playwright tests pass (`npm test`)
 - [ ] Can enable/disable breaks
 - [ ] Timer counts down correctly
 - [ ] Notification appears when timer reaches 0 (within Work Hours)
@@ -534,7 +534,7 @@ healthy-breaks/
 │       └── icon128.png
 ├── tests/
 │   ├── healthy-breaks.spec.js # Validation tests (10 tests)
-│   └── behavioral.spec.js     # Behavioral tests (12 tests)
+│   └── behavioral.spec.js     # Behavioral tests (13 tests)
 ├── build.sh                  # Production build script
 ├── .gitignore                # Excludes dev files
 ├── dist/                     # Production build output
