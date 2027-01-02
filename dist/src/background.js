@@ -50,9 +50,14 @@ const DEFAULT_SETTINGS = {
   workSchedule: {
     enabled: false,
     start: '09:00',
-    end: '18:00'
+    end: '18:00',
+    days: [0, 1, 2, 3, 4, 5, 6]
   }
 };
+
+const REMINDER_LABELS = new Set(['none', 'health', 'work', 'personal']);
+const REMINDER_REPEAT_TYPES = new Set(['none', 'daily', 'weekdays', 'weekly', 'monthly', 'custom']);
+const PAST_REMINDER_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 
 function getTodayKey(date = new Date()) {
   const year = date.getFullYear();
@@ -68,26 +73,51 @@ function parseTimeToMinutes(timeStr) {
   return parseInt(match[1], 10) * 60 + parseInt(match[2], 10);
 }
 
+function normalizeWorkDays(days) {
+  if (!Array.isArray(days) || days.length === 0) {
+    return [0, 1, 2, 3, 4, 5, 6];
+  }
+  const unique = Array.from(new Set(
+    days.map(Number).filter(d => Number.isInteger(d) && d >= 0 && d <= 6)
+  )).sort((a, b) => a - b);
+  return unique.length > 0 ? unique : [0, 1, 2, 3, 4, 5, 6];
+}
+
 function isWithinWorkSchedule(workSchedule, now = new Date()) {
   if (!workSchedule || !workSchedule.enabled) return true;
   const startMin = parseTimeToMinutes(workSchedule.start);
   const endMin = parseTimeToMinutes(workSchedule.end);
   if (startMin === null || endMin === null || startMin === endMin) return true;
 
+  const allowedDays = normalizeWorkDays(workSchedule.days);
   const currentMin = now.getHours() * 60 + now.getMinutes();
   if (startMin < endMin) {
-    return currentMin >= startMin && currentMin < endMin;
+    return allowedDays.includes(now.getDay()) && currentMin >= startMin && currentMin < endMin;
   }
   // Overnight schedule (e.g. 22:00 to 06:00)
-  return currentMin >= startMin || currentMin < endMin;
+  if (currentMin >= startMin) {
+    return allowedDays.includes(now.getDay());
+  }
+  if (currentMin < endMin) {
+    const prevDay = (now.getDay() + 6) % 7;
+    return allowedDays.includes(prevDay);
+  }
+  return false;
 }
 
 function getNextWorkWindowStart(workSchedule, now = new Date()) {
   const startMin = parseTimeToMinutes(workSchedule?.start);
   if (startMin === null) return now.getTime();
+  const allowedDays = normalizeWorkDays(workSchedule?.days);
   const candidate = new Date(now.getTime());
   candidate.setHours(Math.floor(startMin / 60), startMin % 60, 0, 0);
   if (candidate.getTime() <= now.getTime()) {
+    candidate.setDate(candidate.getDate() + 1);
+  }
+  for (let i = 0; i < 7; i++) {
+    if (allowedDays.includes(candidate.getDay())) {
+      return candidate.getTime();
+    }
     candidate.setDate(candidate.getDate() + 1);
   }
   return candidate.getTime();
@@ -141,7 +171,7 @@ async function clearNotificationsForBreak(breakType) {
 
 // Initialize storage with defaults (all disabled) and restore alarms
 chrome.runtime.onInstalled.addListener(async () => {
-  const existing = await chrome.storage.local.get(['breaks', 'settings', 'dailyStats']);
+  const existing = await chrome.storage.local.get(['breaks', 'settings', 'dailyStats', 'reminders']);
   const initialBreaks = existing.breaks || {};
 
   // Add any missing break types (handles updates for existing users)
@@ -163,7 +193,8 @@ chrome.runtime.onInstalled.addListener(async () => {
     ...(existing.settings || {}),
     workSchedule: {
       ...DEFAULT_SETTINGS.workSchedule,
-      ...(existing.settings?.workSchedule || {})
+      ...(existing.settings?.workSchedule || {}),
+      days: normalizeWorkDays(existing.settings?.workSchedule?.days)
     }
   };
 
@@ -172,12 +203,15 @@ chrome.runtime.onInstalled.addListener(async () => {
     ? existing.dailyStats
     : { date: today, count: 0 };
 
+  const reminders = Array.isArray(existing.reminders) ? existing.reminders : [];
+
   await chrome.storage.local.set({
     breaks: initialBreaks,
     masterInterval: null,
     settings: mergedSettings,
     dailyStats,
-    idlePausedBreaks: []
+    idlePausedBreaks: [],
+    reminders
   });
 
   if (chrome.idle?.setDetectionInterval) {
@@ -187,7 +221,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   await restoreAlarms();
 });
 
-// Alarm names follow pattern: "break-{type}"
+// Alarm names follow pattern: "break-{type}", "snooze-{type}", "reminder-{id}", "reminder-snooze-{id}"
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name.startsWith('break-')) {
     const breakType = alarm.name.replace('break-', '');
@@ -195,6 +229,12 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   } else if (alarm.name.startsWith('snooze-')) {
     const breakType = alarm.name.replace('snooze-', '');
     await handleSnoozeEnd(breakType);
+  } else if (alarm.name.startsWith('reminder-snooze-')) {
+    const reminderId = alarm.name.replace('reminder-snooze-', '');
+    await handleReminderTrigger(reminderId);
+  } else if (alarm.name.startsWith('reminder-')) {
+    const reminderId = alarm.name.replace('reminder-', '');
+    await handleReminderTrigger(reminderId);
   }
 });
 
@@ -332,6 +372,31 @@ const notificationActionInProgress = new Set();
 
 // Handle notification button clicks
 chrome.notifications.onButtonClicked.addListener(async (notificationId, buttonIndex) => {
+  // Check custom reminder notifications first (format: reminder-notif-{id}-{timestamp})
+  const remMatch = notificationId.match(/^reminder-notif-([\w-]+)-\d+/);
+  if (remMatch) {
+    const reminderId = remMatch[1];
+    if (buttonIndex === 0) {
+      if (notificationActionInProgress.has(reminderId)) return;
+      notificationActionInProgress.add(reminderId);
+      try {
+        chrome.notifications.clear(notificationId);
+        await completeReminder(reminderId);
+      } finally {
+        notificationActionInProgress.delete(reminderId);
+      }
+    } else if (buttonIndex === 1) {
+      snoozeInProgress.add(reminderId);
+      try {
+        chrome.notifications.clear(notificationId);
+        await snoozeReminder(reminderId);
+      } finally {
+        snoozeInProgress.delete(reminderId);
+      }
+    }
+    return;
+  }
+
   // Extract break type from notification ID (format: notification-{breakType}-{timestamp})
   const match = notificationId.match(/notification-(\w+)-\d+/);
   if (!match) return;
@@ -360,9 +425,23 @@ chrome.notifications.onButtonClicked.addListener(async (notificationId, buttonIn
   }
 });
 
-// Handle clicking the notification banner body (treat as Done)
+// Handle clicking the notification banner body (treat as Done; opens URL for custom reminders)
 if (chrome.notifications?.onClicked) {
   chrome.notifications.onClicked.addListener(async (notificationId) => {
+    const remMatch = notificationId.match(/^reminder-notif-([\w-]+)-\d+/);
+    if (remMatch) {
+      const reminderId = remMatch[1];
+      if (notificationActionInProgress.has(reminderId)) return;
+      notificationActionInProgress.add(reminderId);
+      try {
+        chrome.notifications.clear(notificationId);
+        await completeReminder(reminderId, { openUrl: true });
+      } finally {
+        notificationActionInProgress.delete(reminderId);
+      }
+      return;
+    }
+
     const match = notificationId.match(/notification-(\w+)-\d+/);
     if (!match) return;
 
@@ -380,6 +459,11 @@ if (chrome.notifications?.onClicked) {
 
 // Handle notification close (user dismissed it without clicking buttons)
 chrome.notifications.onClosed.addListener(async (notificationId, byUser) => {
+  // Custom reminders stay Due! in the popup when their OS banner is dismissed
+  if (notificationId.startsWith('reminder-notif-')) {
+    return;
+  }
+
   // Extract break type from notification ID (format: notification-{breakType}-{timestamp})
   const match = notificationId.match(/notification-(\w+)-\d+/);
   if (!match) return;
@@ -419,27 +503,32 @@ async function snoozeBreak(breakType, minutes) {
   await updateBadge(data.breaks);
 }
 
-async function updateBadge(breaksData = null) {
+async function updateBadge(breaksData = null, remindersData = null) {
   if (!chrome.action?.setBadgeText) return;
   try {
-    const breaks = breaksData || (await chrome.storage.local.get('breaks')).breaks;
-    if (!breaks) {
-      await chrome.action.setBadgeText({ text: '' });
-      return;
+    let breaks = breaksData;
+    let reminders = remindersData;
+    if (!breaks || !reminders) {
+      const stored = await chrome.storage.local.get(['breaks', 'reminders']);
+      if (!breaks) breaks = stored.breaks;
+      if (!reminders) reminders = stored.reminders || [];
     }
 
-    const enabledBreaks = Object.values(breaks).filter(b => b && b.enabled);
-    const dueCount = enabledBreaks.filter(b => b.status === 'waiting').length;
-    const activeCount = enabledBreaks.filter(b => b.status === 'active' || b.status === 'snoozed').length;
+    const enabledBreaks = breaks ? Object.values(breaks).filter(b => b && b.enabled) : [];
+    const dueBreakCount = enabledBreaks.filter(b => b.status === 'waiting').length;
+    const activeBreakCount = enabledBreaks.filter(b => b.status === 'active' || b.status === 'snoozed').length;
+    const dueReminderCount = Array.isArray(reminders)
+      ? reminders.filter(r => r && r.status === 'due').length
+      : 0;
 
-    if (dueCount > 0) {
+    if (dueBreakCount + dueReminderCount > 0) {
       await chrome.action.setBadgeText({ text: '!' });
       await chrome.action.setBadgeBackgroundColor({ color: '#ef4444' });
       if (chrome.action.setBadgeTextColor) {
         await chrome.action.setBadgeTextColor({ color: '#ffffff' });
       }
-    } else if (activeCount > 0) {
-      await chrome.action.setBadgeText({ text: String(activeCount) });
+    } else if (activeBreakCount > 0) {
+      await chrome.action.setBadgeText({ text: String(activeBreakCount) });
       await chrome.action.setBadgeBackgroundColor({ color: '#22C55E' });
       if (chrome.action.setBadgeTextColor) {
         await chrome.action.setBadgeTextColor({ color: '#ffffff' });
@@ -534,6 +623,7 @@ async function restoreAlarms() {
     });
   }
 
+  await restoreReminderAlarms();
   await updateBadge(data.breaks);
 }
 
@@ -600,16 +690,64 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
           });
           break;
         }
+        case 'getReminders': {
+          await checkOverdueReminders();
+          const reminders = await getReminders();
+          sendResponse({ success: true, reminders });
+          break;
+        }
+        case 'createReminder': {
+          const reminder = await createReminder(request.reminder);
+          sendResponse({ success: true, reminder });
+          break;
+        }
+        case 'updateReminder': {
+          const reminder = await updateReminder(request.id, request.updates);
+          sendResponse({ success: true, reminder });
+          break;
+        }
+        case 'deleteReminder': {
+          await deleteReminder(request.id);
+          sendResponse({ success: true });
+          break;
+        }
+        case 'completeReminder': {
+          const reminder = await completeReminder(request.id, { openUrl: Boolean(request.openUrl) });
+          sendResponse({ success: true, reminder });
+          break;
+        }
+        case 'snoozeReminder': {
+          const reminder = await snoozeReminder(request.id, request.minutes);
+          sendResponse({ success: true, reminder });
+          break;
+        }
+        case 'pauseReminder': {
+          const reminder = await pauseReminder(request.id);
+          sendResponse({ success: true, reminder });
+          break;
+        }
+        case 'resumeReminder': {
+          const reminder = await resumeReminder(request.id);
+          sendResponse({ success: true, reminder });
+          break;
+        }
+        case 'clearPastReminders': {
+          await clearPastReminders();
+          sendResponse({ success: true });
+          break;
+        }
         case 'getState':
         case 'getBreaks': {
           await checkOverdueBreaks();
-          const data = await chrome.storage.local.get('breaks');
+          await checkOverdueReminders();
+          const data = await chrome.storage.local.get(['breaks', 'reminders']);
           const settings = await getSettings();
           const dailyStats = await getDailyStats();
           const notificationPermission = await getNotificationPermissionLevel();
           sendResponse({
             success: true,
             breaks: data.breaks,
+            reminders: Array.isArray(data.reminders) ? data.reminders : [],
             settings,
             dailyStats,
             withinWorkSchedule: isWithinWorkSchedule(settings.workSchedule),
@@ -878,6 +1016,9 @@ async function updateSettings(partialSettings = {}, now = new Date()) {
       }
       next.workSchedule.end = ws.end;
     }
+    if (ws.days !== undefined) {
+      next.workSchedule.days = normalizeWorkDays(ws.days);
+    }
   }
 
   await chrome.storage.local.set({ settings: next });
@@ -972,12 +1113,470 @@ async function setMasterInterval(interval) {
   await updateBadge(data.breaks);
 }
 
+// ============================================================================
+// Custom Reminders (Isolated storage, alarms, and notification namespace)
+// ============================================================================
+
+const reminderTriggerInProgress = new Set();
+
+function normalizeReminderUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch (_) {
+    throw new Error('Link must be a valid http or https URL');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Link must use http or https');
+  }
+  return parsed.toString();
+}
+
+function normalizeRepeat(repeat) {
+  const type = repeat?.type && REMINDER_REPEAT_TYPES.has(repeat.type) ? repeat.type : 'none';
+  if (type === 'custom') {
+    const mins = Number(repeat.intervalMinutes);
+    if (!Number.isInteger(mins) || mins < 1 || mins > 10080) {
+      throw new Error('Custom repeat interval must be an integer between 1 and 10080 minutes');
+    }
+    return { type: 'custom', intervalMinutes: mins };
+  }
+  return { type, intervalMinutes: null };
+}
+
+function computeNextOccurrence(dueAtMs, repeat, nowMs = Date.now()) {
+  if (!repeat || repeat.type === 'none') return null;
+
+  const base = new Date(dueAtMs);
+  if (Number.isNaN(base.getTime())) return null;
+
+  if (repeat.type === 'custom') {
+    const stepMs = repeat.intervalMinutes * 60 * 1000;
+    let next = dueAtMs + stepMs;
+    if (next <= nowMs) {
+      const steps = Math.floor((nowMs - dueAtMs) / stepMs) + 1;
+      next = dueAtMs + (steps * stepMs);
+    }
+    return next;
+  }
+
+  const candidate = new Date(dueAtMs);
+
+  if (repeat.type === 'daily') {
+    do {
+      candidate.setDate(candidate.getDate() + 1);
+    } while (candidate.getTime() <= nowMs);
+    return candidate.getTime();
+  }
+
+  if (repeat.type === 'weekdays') {
+    do {
+      candidate.setDate(candidate.getDate() + 1);
+    } while (candidate.getDay() === 0 || candidate.getDay() === 6 || candidate.getTime() <= nowMs);
+    return candidate.getTime();
+  }
+
+  if (repeat.type === 'weekly') {
+    do {
+      candidate.setDate(candidate.getDate() + 7);
+    } while (candidate.getTime() <= nowMs);
+    return candidate.getTime();
+  }
+
+  if (repeat.type === 'monthly') {
+    const origDay = base.getDate();
+    const hours = base.getHours();
+    const minutes = base.getMinutes();
+    const seconds = base.getSeconds();
+    const ms = base.getMilliseconds();
+    let monthOffset = 1;
+    while (true) {
+      const targetYear = base.getFullYear();
+      const targetMonth = base.getMonth() + monthOffset;
+      const daysInTargetMonth = new Date(targetYear, targetMonth + 1, 0).getDate();
+      const clampedDay = Math.min(origDay, daysInTargetMonth);
+      const nextDate = new Date(targetYear, targetMonth, clampedDay, hours, minutes, seconds, ms);
+      if (nextDate.getTime() > nowMs) {
+        return nextDate.getTime();
+      }
+      monthOffset += 1;
+    }
+  }
+
+  return null;
+}
+
+function pruneOldCompletedReminders(reminders, nowMs = Date.now()) {
+  if (!Array.isArray(reminders)) return [];
+  return reminders.filter(r => {
+    if (!r) return false;
+    if (r.status === 'completed' && typeof r.completedAt === 'number') {
+      return (nowMs - r.completedAt) < PAST_REMINDER_RETENTION_MS;
+    }
+    return true;
+  });
+}
+
+async function getReminders() {
+  const stored = await chrome.storage.local.get('reminders');
+  return Array.isArray(stored.reminders) ? stored.reminders : [];
+}
+
+async function clearNotificationsForReminder(reminderId) {
+  if (!chrome.notifications?.getAll) return;
+  await new Promise((resolve) => {
+    chrome.notifications.getAll((notifications) => {
+      if (notifications) {
+        const prefix = `reminder-notif-${reminderId}-`;
+        Object.keys(notifications).forEach((id) => {
+          if (id.startsWith(prefix)) {
+            chrome.notifications.clear(id);
+          }
+        });
+      }
+      resolve();
+    });
+  });
+}
+
+function createReminderNotification(reminder, notificationId) {
+  return new Promise((resolve) => {
+    const snoozeMins = reminder.snoozeMinutes || 15;
+    const messageParts = [];
+    if (reminder.notes) messageParts.push(reminder.notes);
+    if (reminder.url) messageParts.push(`Click to open: ${reminder.url}`);
+    const message = messageParts.join(' · ') || 'Scheduled reminder is due.';
+
+    const baseOptions = {
+      type: 'basic',
+      iconUrl: chrome.runtime.getURL('src/icons/icon128.png'),
+      title: reminder.priority ? `★ ${reminder.title}` : reminder.title,
+      message,
+      priority: 2
+    };
+
+    try {
+      chrome.notifications.create(notificationId, {
+        ...baseOptions,
+        requireInteraction: true,
+        buttons: [
+          { title: 'Done' },
+          { title: `Snooze ${snoozeMins}m` }
+        ]
+      }, (createdId) => {
+        if (chrome.runtime.lastError) {
+          console.error(`Reminder notification error for ${reminder.id}:`, chrome.runtime.lastError.message);
+          chrome.notifications.create(`${notificationId}-fallback`, baseOptions, () => {
+            resolve(false);
+          });
+          return;
+        }
+        resolve(Boolean(createdId));
+      });
+    } catch (error) {
+      console.error(`Failed to create reminder notification for ${reminder.id}:`, error);
+      resolve(false);
+    }
+  });
+}
+
+async function scheduleReminderAlarm(reminder) {
+  await chrome.alarms.clear(`reminder-${reminder.id}`);
+  await chrome.alarms.clear(`reminder-snooze-${reminder.id}`);
+
+  if (reminder.status === 'scheduled' && typeof reminder.dueAt === 'number') {
+    await chrome.alarms.create(`reminder-${reminder.id}`, { when: reminder.dueAt });
+  } else if (reminder.status === 'snoozed' && typeof reminder.snoozeUntil === 'number') {
+    await chrome.alarms.create(`reminder-snooze-${reminder.id}`, { when: reminder.snoozeUntil });
+  }
+}
+
+async function createReminder(input, now = new Date()) {
+  const title = typeof input?.title === 'string' ? input.title.trim() : '';
+  if (!title || title.length > 120) {
+    throw new Error('Title is required (1–120 characters)');
+  }
+
+  const dueAt = Number(input?.dueAt);
+  if (!Number.isFinite(dueAt)) {
+    throw new Error('A valid date and time is required');
+  }
+
+  const notes = typeof input?.notes === 'string' ? input.notes.trim().slice(0, 300) : '';
+  const url = normalizeReminderUrl(input?.url);
+  const label = REMINDER_LABELS.has(input?.label) ? input.label : 'none';
+  const repeat = normalizeRepeat(input?.repeat);
+  const snoozeMinutes = [5, 15, 30].includes(Number(input?.snoozeMinutes))
+    ? Number(input.snoozeMinutes)
+    : 15;
+  const priority = Boolean(input?.priority);
+
+  const nowMs = now.getTime();
+  const id = `rem_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
+  const reminder = {
+    id,
+    title,
+    notes,
+    url,
+    label,
+    dueAt,
+    repeat,
+    snoozeMinutes,
+    priority,
+    status: 'scheduled',
+    snoozeUntil: null,
+    completedAt: null,
+    createdAt: nowMs
+  };
+
+  const reminders = pruneOldCompletedReminders(await getReminders(), nowMs);
+  reminders.push(reminder);
+  await chrome.storage.local.set({ reminders });
+  await scheduleReminderAlarm(reminder);
+  await updateBadge(null, reminders);
+  return reminder;
+}
+
+async function updateReminder(id, updates = {}, now = new Date()) {
+  const reminders = await getReminders();
+  const idx = reminders.findIndex(r => r && r.id === id);
+  if (idx === -1) throw new Error('Reminder not found');
+
+  const existing = reminders[idx];
+  const next = { ...existing };
+
+  if (updates.title !== undefined) {
+    const title = typeof updates.title === 'string' ? updates.title.trim() : '';
+    if (!title || title.length > 120) {
+      throw new Error('Title is required (1–120 characters)');
+    }
+    next.title = title;
+  }
+  if (updates.notes !== undefined) {
+    next.notes = typeof updates.notes === 'string' ? updates.notes.trim().slice(0, 300) : '';
+  }
+  if (updates.url !== undefined) {
+    next.url = normalizeReminderUrl(updates.url);
+  }
+  if (updates.label !== undefined) {
+    next.label = REMINDER_LABELS.has(updates.label) ? updates.label : 'none';
+  }
+  if (updates.repeat !== undefined) {
+    next.repeat = normalizeRepeat(updates.repeat);
+  }
+  if (updates.snoozeMinutes !== undefined) {
+    next.snoozeMinutes = [5, 15, 30].includes(Number(updates.snoozeMinutes))
+      ? Number(updates.snoozeMinutes)
+      : 15;
+  }
+  if (updates.priority !== undefined) {
+    next.priority = Boolean(updates.priority);
+  }
+  if (updates.dueAt !== undefined) {
+    const dueAt = Number(updates.dueAt);
+    if (!Number.isFinite(dueAt)) {
+      throw new Error('A valid date and time is required');
+    }
+    next.dueAt = dueAt;
+    if (next.status === 'completed' || next.status === 'due' || next.status === 'snoozed') {
+      next.status = 'scheduled';
+      next.snoozeUntil = null;
+      next.completedAt = null;
+    }
+  }
+
+  reminders[idx] = next;
+  await chrome.storage.local.set({ reminders });
+  await clearNotificationsForReminder(id);
+  await scheduleReminderAlarm(next);
+  await updateBadge(null, reminders);
+  return next;
+}
+
+async function deleteReminder(id) {
+  const reminders = await getReminders();
+  const filtered = reminders.filter(r => r && r.id !== id);
+  await chrome.storage.local.set({ reminders: filtered });
+  await chrome.alarms.clear(`reminder-${id}`);
+  await chrome.alarms.clear(`reminder-snooze-${id}`);
+  await clearNotificationsForReminder(id);
+  await updateBadge(null, filtered);
+}
+
+async function handleReminderTrigger(reminderId, now = new Date()) {
+  if (reminderTriggerInProgress.has(reminderId)) return;
+  reminderTriggerInProgress.add(reminderId);
+
+  try {
+    const reminders = await getReminders();
+    const reminder = reminders.find(r => r && r.id === reminderId);
+    if (!reminder || (reminder.status !== 'scheduled' && reminder.status !== 'snoozed')) {
+      return;
+    }
+
+    reminder.status = 'due';
+    reminder.snoozeUntil = null;
+    await chrome.storage.local.set({ reminders });
+
+    await chrome.alarms.clear(`reminder-${reminderId}`);
+    await chrome.alarms.clear(`reminder-snooze-${reminderId}`);
+
+    const notificationId = `reminder-notif-${reminderId}-${now.getTime()}`;
+    await createReminderNotification(reminder, notificationId);
+    await updateBadge(null, reminders);
+  } finally {
+    reminderTriggerInProgress.delete(reminderId);
+  }
+}
+
+async function completeReminder(reminderId, options = {}, now = new Date()) {
+  const reminders = await getReminders();
+  const reminder = reminders.find(r => r && r.id === reminderId);
+  if (!reminder) return null;
+
+  const nowMs = now.getTime();
+  const urlToOpen = options.openUrl && reminder.url ? reminder.url : null;
+
+  await clearNotificationsForReminder(reminderId);
+
+  const nextDueAt = computeNextOccurrence(reminder.dueAt, reminder.repeat, nowMs);
+  if (nextDueAt !== null) {
+    reminder.dueAt = nextDueAt;
+    reminder.status = 'scheduled';
+    reminder.snoozeUntil = null;
+    reminder.completedAt = null;
+  } else {
+    reminder.status = 'completed';
+    reminder.snoozeUntil = null;
+    reminder.completedAt = nowMs;
+  }
+
+  const pruned = pruneOldCompletedReminders(reminders, nowMs);
+  await chrome.storage.local.set({ reminders: pruned });
+  await scheduleReminderAlarm(reminder);
+  await updateBadge(null, pruned);
+
+  if (urlToOpen && chrome.tabs?.create) {
+    chrome.tabs.create({ url: urlToOpen });
+  }
+
+  return reminder;
+}
+
+async function snoozeReminder(reminderId, minutes = null, now = new Date()) {
+  const reminders = await getReminders();
+  const reminder = reminders.find(r => r && r.id === reminderId);
+  if (!reminder || (reminder.status !== 'due' && reminder.status !== 'snoozed')) return null;
+
+  const delayMinutes = (typeof minutes === 'number' && minutes >= 1 && minutes <= 1440)
+    ? minutes
+    : (reminder.snoozeMinutes || 15);
+
+  await clearNotificationsForReminder(reminderId);
+
+  reminder.status = 'snoozed';
+  reminder.snoozeUntil = now.getTime() + (delayMinutes * 60 * 1000);
+  await chrome.storage.local.set({ reminders });
+  await scheduleReminderAlarm(reminder);
+  await updateBadge(null, reminders);
+  return reminder;
+}
+
+async function pauseReminder(reminderId) {
+  const reminders = await getReminders();
+  const reminder = reminders.find(r => r && r.id === reminderId);
+  if (!reminder || reminder.status === 'completed' || reminder.status === 'paused') return null;
+
+  reminder.status = 'paused';
+  reminder.snoozeUntil = null;
+  await chrome.storage.local.set({ reminders });
+  await chrome.alarms.clear(`reminder-${reminderId}`);
+  await chrome.alarms.clear(`reminder-snooze-${reminderId}`);
+  await clearNotificationsForReminder(reminderId);
+  await updateBadge(null, reminders);
+  return reminder;
+}
+
+async function resumeReminder(reminderId, now = new Date()) {
+  const reminders = await getReminders();
+  const reminder = reminders.find(r => r && r.id === reminderId);
+  if (!reminder || reminder.status !== 'paused') return null;
+
+  const nowMs = now.getTime();
+  if (reminder.dueAt <= nowMs) {
+    const nextDueAt = computeNextOccurrence(reminder.dueAt, reminder.repeat, nowMs);
+    if (nextDueAt !== null) {
+      reminder.dueAt = nextDueAt;
+    }
+  }
+  reminder.status = 'scheduled';
+  reminder.snoozeUntil = null;
+  await chrome.storage.local.set({ reminders });
+  await scheduleReminderAlarm(reminder);
+  await updateBadge(null, reminders);
+  return reminder;
+}
+
+async function clearPastReminders() {
+  const reminders = await getReminders();
+  const activeOnly = reminders.filter(r => r && r.status !== 'completed');
+  await chrome.storage.local.set({ reminders: activeOnly });
+  await updateBadge(null, activeOnly);
+}
+
+async function checkOverdueReminders(now = new Date()) {
+  const reminders = await getReminders();
+  if (reminders.length === 0) return;
+
+  const nowMs = now.getTime();
+  for (const reminder of reminders) {
+    if (!reminder) continue;
+    if (reminder.status === 'scheduled' && reminder.dueAt <= nowMs) {
+      await handleReminderTrigger(reminder.id, now);
+    } else if (reminder.status === 'snoozed' && reminder.snoozeUntil && reminder.snoozeUntil <= nowMs) {
+      await handleReminderTrigger(reminder.id, now);
+    }
+  }
+}
+
+async function restoreReminderAlarms(now = new Date()) {
+  const nowMs = now.getTime();
+  const rawReminders = await getReminders();
+  const reminders = pruneOldCompletedReminders(rawReminders, nowMs);
+  if (reminders.length !== rawReminders.length) {
+    await chrome.storage.local.set({ reminders });
+  }
+
+  for (const reminder of reminders) {
+    if (!reminder || reminder.status === 'completed' || reminder.status === 'paused') continue;
+
+    if (reminder.status === 'scheduled') {
+      if (reminder.dueAt <= nowMs) {
+        await handleReminderTrigger(reminder.id, now);
+      } else {
+        await scheduleReminderAlarm(reminder);
+      }
+    } else if (reminder.status === 'snoozed') {
+      if (!reminder.snoozeUntil || reminder.snoozeUntil <= nowMs) {
+        await handleReminderTrigger(reminder.id, now);
+      } else {
+        await scheduleReminderAlarm(reminder);
+      }
+    }
+  }
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     BREAK_TYPES,
     DEFAULT_SETTINGS,
     getTodayKey,
     parseTimeToMinutes,
+    normalizeWorkDays,
     isWithinWorkSchedule,
     getNextWorkWindowStart,
     getSettings,
@@ -1001,6 +1600,22 @@ if (typeof module !== 'undefined' && module.exports) {
     pauseAll,
     resumeAll,
     updateSettings,
-    setMasterInterval
+    setMasterInterval,
+    // Custom reminders
+    normalizeReminderUrl,
+    computeNextOccurrence,
+    pruneOldCompletedReminders,
+    getReminders,
+    createReminder,
+    updateReminder,
+    deleteReminder,
+    handleReminderTrigger,
+    completeReminder,
+    snoozeReminder,
+    pauseReminder,
+    resumeReminder,
+    clearPastReminders,
+    checkOverdueReminders,
+    restoreReminderAlarms
   };
 }
